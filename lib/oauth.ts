@@ -1,5 +1,6 @@
 import "server-only";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { allowedEmailDomain, AuthError } from "./auth-core";
 import { one, run, type Db } from "./sql";
 
 const DEV_OAUTH_SECRET = "dev-only-oauth-state-secret-change-in-prod-cafeteria-tec";
@@ -18,9 +19,12 @@ export function isOAuthConfigured(): boolean {
   return Boolean(process.env.OAUTH_CLIENT_ID?.trim() && process.env.OAUTH_CLIENT_SECRET?.trim());
 }
 
+// solo rutas de la propia app: "//otro.com" tambien empieza con "/" pero sale del sitio
+const safePath = (path: unknown): string => (typeof path === "string" && /^\/(?![\/\\])/.test(path) ? path : "/");
+
 export function createOAuthState(returnTo = "/"): string {
   const nonce = randomBytes(16).toString("hex");
-  const safeReturn = returnTo.startsWith("/") ? returnTo : "/";
+  const safeReturn = safePath(returnTo);
   const payload = Buffer.from(JSON.stringify({ nonce, returnTo: safeReturn, exp: Date.now() + 10 * 60 * 1000 })).toString(
     "base64url",
   );
@@ -45,8 +49,7 @@ export function verifyOAuthState(state: string): { returnTo: string } | null {
       returnTo?: string;
     };
     if (!parsed.exp || Date.now() > parsed.exp) return null;
-    const returnTo = typeof parsed.returnTo === "string" && parsed.returnTo.startsWith("/") ? parsed.returnTo : "/";
-    return { returnTo };
+    return { returnTo: safePath(parsed.returnTo) };
   } catch {
     return null;
   }
@@ -64,6 +67,8 @@ export function buildAuthorizationUrl(state: string): string {
   url.searchParams.set("response_type", "code");
   url.searchParams.set("scope", scope);
   url.searchParams.set("state", state);
+  // Google muestra solo cuentas del Tec; la validacion real es en findOrCreateSsoUser
+  url.searchParams.set("hd", allowedEmailDomain());
   return url.toString();
 }
 
@@ -100,31 +105,45 @@ export async function exchangeCodeForUserInfo(code: string): Promise<{ email: st
 
   const profile = (await profileRes.json()) as { email?: string; name?: string; email_verified?: boolean };
   const email = profile.email?.trim().toLowerCase();
-  if (!email || profile.email_verified === false) return null;
+  if (!email || profile.email_verified !== true) return null;
 
   const fallbackName = email.split("@")[0] || "Usuario SSO";
   const name = (profile.name?.trim() || fallbackName).slice(0, 80);
   return { email, name };
 }
 
-export async function findOrCreateSsoUser(db: Db, profile: { email: string; name: string }): Promise<number> {
+export async function findOrCreateSsoUser(
+  db: Db,
+  profile: { email: string; name: string },
+  allowedDomain = allowedEmailDomain(),
+): Promise<number> {
+  const email = profile.email.toLowerCase();
   const existing = await one<{ id: number; email_verified_at: string | null }>(
     db,
     "SELECT id, email_verified_at FROM users WHERE email = ?",
-    [profile.email],
+    [email],
   );
-  if (existing) {
-    if (!existing.email_verified_at) {
-      await run(db, "UPDATE users SET email_verified_at = UTC_TIMESTAMP() WHERE id = ?", [existing.id]);
-    }
-    return existing.id;
+  // las cuentas ya activas entran; para crear o activar una se exige el dominio del Tec
+  if (existing?.email_verified_at) return existing.id;
+  if (!email.endsWith(`@${allowedDomain}`)) {
+    throw new AuthError(`Usa tu correo institucional (@${allowedDomain}).`);
   }
 
   const randomPasswordHash = `sso:${randomBytes(24).toString("hex")}`;
+  if (existing) {
+    // la contraseña de un registro sin activar pudo ponerla otra persona: se descarta
+    await run(
+      db,
+      `UPDATE users SET email_verified_at = UTC_TIMESTAMP(), password_hash = ?,
+       verify_token_hash = NULL, verify_expires_at = NULL WHERE id = ?`,
+      [randomPasswordHash, existing.id],
+    );
+    return existing.id;
+  }
   const res = await run(
     db,
     "INSERT INTO users (name, email, password_hash, role, email_verified_at) VALUES (?, ?, ?, 'student', UTC_TIMESTAMP())",
-    [profile.name, profile.email, randomPasswordHash],
+    [profile.name, email, randomPasswordHash],
   );
   return res.insertId;
 }

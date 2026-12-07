@@ -118,11 +118,9 @@ export function AuthForm({
         </button>
       </form>
 
-      {!register && (
-        <a href="/api/auth/oauth/start" className="btn-ghost w-full text-center">
-          Continuar con SSO / OAuth2
-        </a>
-      )}
+      <a href="/api/auth/oauth/start" className="btn-ghost w-full text-center">
+        Continuar con Google (cuenta del Tec)
+      </a>
     </div>
   );
 }
