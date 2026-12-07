@@ -3,6 +3,7 @@ import { Suspense } from "react";
 import { getCurrentUser } from "@/lib/auth";
 import { logoutAction } from "@/app/actions/auth";
 import { CartBadge } from "./cart-badge";
+import { CsrfInput } from "./csrf-input";
 
 export function SiteHeader() {
   return (
@@ -36,7 +37,6 @@ async function UserMenu() {
   }
   return (
     <>
-      {/* en celular el nombre ocupa su propio renglon */}
       <span className="order-first w-full truncate text-right text-sm font-semibold sm:w-auto sm:max-w-48">
         👤 {user.name}
       </span>
@@ -48,7 +48,11 @@ async function UserMenu() {
       <Link href="/pedidos" className="btn-ghost">
         Mis pedidos
       </Link>
+      <Link href="/seguridad" className="btn-ghost">
+        2FA
+      </Link>
       <form action={logoutAction}>
+        <CsrfInput />
         <button className="btn-ghost" title={user.email}>
           Salir
         </button>

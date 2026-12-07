@@ -82,6 +82,8 @@ export const SCHEMA: string[] = [
     verify_token_hash CHAR(64) NULL,
     verify_expires_at BIGINT NULL,
     verify_sent_at BIGINT NULL,
+    mfa_enabled TINYINT(1) NOT NULL DEFAULT 0,
+    mfa_secret VARCHAR(64) NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE KEY uq_users_email (email)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
@@ -120,8 +122,10 @@ export const SCHEMA: string[] = [
     user_id INT UNSIGNED NOT NULL,
     status ENUM('pendiente','preparando','listo','entregado','cancelado') NOT NULL DEFAULT 'pendiente',
     total_cents INT UNSIGNED NOT NULL,
-    notes VARCHAR(200) NOT NULL DEFAULT '',
+    notes VARCHAR(600) NOT NULL DEFAULT '',
     pay_method VARCHAR(20) NOT NULL DEFAULT 'caja',
+    integrity_hash CHAR(64) NULL,
+    digital_signature TEXT NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     KEY idx_orders_user (user_id),
@@ -145,18 +149,18 @@ export const SCHEMA: string[] = [
 ];
 
 // columnas agregadas despues de la primera version: se crean si la tabla ya existia
-// el cuarto valor es un SQL que corre una sola vez, justo al crear la columna
 const ADDED_COLUMNS: [table: string, column: string, definition: string, backfill?: string][] = [
   [
     "users",
     "email_verified_at",
     "DATETIME NULL",
-    // las cuentas anteriores a la verificacion por correo siguen activas
     "UPDATE users SET email_verified_at = created_at",
   ],
   ["users", "verify_token_hash", "CHAR(64) NULL"],
   ["users", "verify_expires_at", "BIGINT NULL"],
   ["users", "verify_sent_at", "BIGINT NULL"],
+  ["users", "mfa_enabled", "TINYINT(1) NOT NULL DEFAULT 0"],
+  ["users", "mfa_secret", "VARCHAR(64) NULL"],
   ["products", "image_data", "MEDIUMTEXT NULL"],
   ["products", "image_at", "INT UNSIGNED NULL"],
   ["products", "sizes", "TEXT NULL"],
@@ -164,16 +168,18 @@ const ADDED_COLUMNS: [table: string, column: string, definition: string, backfil
     "products",
     "cancelable",
     "TINYINT(1) NOT NULL DEFAULT 0",
-    // los snacks que ya existian no requieren preparacion
     "UPDATE products SET cancelable = 1 WHERE category_id IN (SELECT id FROM categories WHERE name = 'Postres y snacks')",
   ],
   ["order_items", "size", "VARCHAR(20) NOT NULL DEFAULT ''"],
   ["order_items", "cancelable", "TINYINT(1) NOT NULL DEFAULT 0"],
   ["order_items", "cancelled", "TINYINT(1) NOT NULL DEFAULT 0"],
+  ["orders", "integrity_hash", "CHAR(64) NULL"],
+  ["orders", "digital_signature", "TEXT NULL"],
 ];
 
 export async function ensureSchema(pool: Pool): Promise<void> {
   for (const stmt of SCHEMA) await pool.query(stmt);
+  await pool.query("ALTER TABLE orders MODIFY COLUMN notes VARCHAR(600) NOT NULL DEFAULT ''").catch(() => {});
   for (const [table, column, definition, backfill] of ADDED_COLUMNS) {
     const [rows] = await pool.query(
       "SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?",
@@ -183,7 +189,6 @@ export async function ensureSchema(pool: Pool): Promise<void> {
     try {
       await pool.query(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
     } catch (e) {
-      // otra instancia la creo al mismo tiempo (error 1060: columna duplicada)
       if ((e as { errno?: number }).errno !== 1060) throw e;
       continue;
     }
@@ -191,5 +196,4 @@ export async function ensureSchema(pool: Pool): Promise<void> {
   }
 }
 
-// orden para borrar, primero las tablas hijas
 export const TABLES_DROP_ORDER = ["order_items", "orders", "products", "categories", "sessions", "users"];
